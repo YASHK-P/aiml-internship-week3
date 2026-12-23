@@ -9,6 +9,8 @@ slower, which is the sort of thing nobody notices until there is traffic.
 """
 import os
 import sys
+import json
+from datetime import datetime, timezone
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -22,12 +24,28 @@ from .schemas import Customer, Prediction
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 MODEL_PATH = ROOT / "ml" / "model.joblib"
+PREDICTION_LOG = ROOT / "backend" / "prediction_log.jsonl"
 
 # Where to draw the line between "leave them alone" and "call them".
 # 0.5 is a default, not a decision. See docs/choosing-a-threshold.md.
 THRESHOLD = float(os.environ.get("CHURN_THRESHOLD", "0.5"))
 
 state: dict = {"model": None}
+
+def log_prediction(customer: Customer, probability: float):
+    """Save each prediction so it can be monitored later."""
+    record = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "inputs": customer.model_dump(),
+        "probability": probability,
+        "threshold": THRESHOLD,
+        "predicted_churn": probability >= THRESHOLD,
+    }
+
+    PREDICTION_LOG.parent.mkdir(parents=True, exist_ok=True)
+
+    with PREDICTION_LOG.open("a", encoding="utf-8") as file:
+        file.write(json.dumps(record) + "\n")
 
 
 @asynccontextmanager
@@ -85,6 +103,8 @@ def predict(customer: Customer):
 
     row = pd.DataFrame([customer.model_dump()])
     probability = float(state["model"].predict_proba(row)[0][1])
+    
+    log_prediction(customer, probability)
 
     return {
         "churn": probability >= THRESHOLD,
